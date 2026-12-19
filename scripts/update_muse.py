@@ -63,12 +63,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     pct_group.add_argument(
         "--remaining-pct",
         type=float,
-        help="Muse 주간 남은 한도 (%) — 0~100 사이 숫자",
+        help="Muse 주간 남은 한도 (%%) — 0~100 사이 숫자",
     )
     pct_group.add_argument(
         "--used-pct",
         type=float,
-        help="Muse 주간 사용 한도 (%) — 0~100 사이 숫자 (남은 % = 100 - 사용 %)",
+        help="Muse 주간 사용 한도 (%%) — 0~100 사이 숫자 (남은 %% = 100 - 사용 %%)",
     )
     parser.add_argument(
         "--reset-at",

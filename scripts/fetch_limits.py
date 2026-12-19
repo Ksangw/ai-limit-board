@@ -1161,7 +1161,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--redact-log",
         action="store_true",
-        help="공개 Actions 로그 보호를 위해 남은 %·리셋 시각·에러 상세 메시지를 숨기고 상태 코드만 출력합니다.",
+        help="공개 Actions 로그 보호를 위해 남은 %%·리셋 시각·에러 상세 메시지를 숨기고 상태 코드만 출력합니다.",
     )
     parser.add_argument(
         "--no-preserve-stale",

@@ -1,0 +1,112 @@
+name: Update AI Limits
+
+on:
+  schedule:
+    # 24시간 5분 주기(UTC). 공개 저장소의 표준 GitHub 호스티드 러너는 현재 정책상 Actions 사용 분이 무료입니다.
+    # GitHub 부하에 따라 몇 분 늦거나 가끔 건너뛸 수 있습니다(best-effort).
+    - cron: "*/5 * * * *"
+    # 하루 1회 keepalive 전용(공개 저장소 60일 무활동 시 예약 실행 자동 중지 방지, 커밋 없음)
+    - cron: "7 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: update-ai-limits
+  cancel-in-progress: false
+
+jobs:
+  update-limits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+
+    steps:
+      - name: Checkout repository (scripts only)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch 4 AI limits and update Secret Gist usage.json
+        env:
+          # 1. Codex (ChatGPT / Codex CLI)
+          CODEX_ACCESS_TOKEN: ${{ secrets.CODEX_ACCESS_TOKEN }}
+          CODEX_REFRESH_TOKEN: ${{ secrets.CODEX_REFRESH_TOKEN }}
+          CODEX_ACCOUNT_ID: ${{ secrets.CODEX_ACCOUNT_ID }}
+          CODEX_OAUTH_CLIENT_ID: ${{ secrets.CODEX_OAUTH_CLIENT_ID }}
+          # 2. Claude Code (Anthropic OAuth)
+          CLAUDE_OAUTH_ACCESS_TOKEN: ${{ secrets.CLAUDE_OAUTH_ACCESS_TOKEN }}
+          CLAUDE_OAUTH_REFRESH_TOKEN: ${{ secrets.CLAUDE_OAUTH_REFRESH_TOKEN }}
+          CLAUDE_OAUTH_CLIENT_ID: ${{ secrets.CLAUDE_OAUTH_CLIENT_ID }}
+          CLAUDE_CODE_USER_AGENT: ${{ secrets.CLAUDE_CODE_USER_AGENT }}
+          # 3 & 4. Antigravity (agy — Gemini & Claude)
+          AGY_ACCESS_TOKEN: ${{ secrets.AGY_ACCESS_TOKEN }}
+          AGY_REFRESH_TOKEN: ${{ secrets.AGY_REFRESH_TOKEN }}
+          AGY_OAUTH_CLIENT_ID: ${{ secrets.AGY_OAUTH_CLIENT_ID }}
+          AGY_OAUTH_CLIENT_SECRET: ${{ secrets.AGY_OAUTH_CLIENT_SECRET }}
+          AGY_PROJECT_ID: ${{ secrets.AGY_PROJECT_ID }}
+          AGY_CLOUDCODE_BASE_URL: ${{ secrets.AGY_CLOUDCODE_BASE_URL }}
+          # Secret Gist (필수)
+          GIST_ID: ${{ secrets.GIST_ID }}
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+        run: |
+          python3 scripts/fetch_limits.py \
+            --gist \
+            --redact-log \
+            --rotated-secrets-out "${RUNNER_TEMP}/rotated_secrets.json"
+
+      - name: Persist rotated OAuth secrets (optional, requires GH_SECRET_PAT)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRET_PAT }}
+          ROTATED_FILE: ${{ runner.temp }}/rotated_secrets.json
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+
+          path = Path(os.environ["ROTATED_FILE"])
+          if not path.exists():
+              sys.exit(0)
+
+          rotated = json.loads(path.read_text(encoding="utf-8"))
+          if not rotated:
+              sys.exit(0)
+
+          gh_token = os.environ.get("GH_TOKEN", "").strip()
+          repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+          keys = sorted(rotated.keys())
+
+          if not gh_token:
+              print(
+                  "::warning::OAuth 토큰이 갱신(로테이션)되었지만 GH_SECRET_PAT 시크릿이 없어 "
+                  f"자동 저장하지 못했습니다. 대상 키: {', '.join(keys)}"
+              )
+              sys.exit(0)
+
+          for key in keys:
+              val = rotated[key]
+              if not isinstance(val, str) or not val:
+                  continue
+              # Pass value strictly via stdin so it never appears in logs or argv
+              subprocess.run(
+                  ["gh", "secret", "set", key, "--repo", repo],
+                  input=val,
+                  text=True,
+                  check=True,
+                  stdout=subprocess.DEVNULL,
+              )
+              print(f"[secrets] Updated GitHub Actions secret: {key}")
+          PY
+
+      - name: Keep scheduled workflow alive (daily, no commits)
+        if: github.event_name == 'schedule' && github.event.schedule == '7 3 * * *'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/update-limits.yml/enable"
+
+      - name: Clean up temporary files
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/rotated_secrets.json"

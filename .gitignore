@@ -1,0 +1,25 @@
+# Local planning & temporary files
+.planning/
+.tmp/
+rotated_secrets.json
+*.local.json
+/usage.json
+/muse.json
+
+# Secrets & environment files (never commit!)
+.env
+.env.*
+
+# Python bytecode & test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "updated_at": null,
+  "updated_kst": "--",
+  "source": "template",
+  "items": {
+    "codex": {
+      "label": "Codex",
+      "short_label": "CDX",
+      "status": "unconfigured",
+      "remaining_pct": null,
+      "ring_pct": 0,
+      "display_pct": "--",
+      "reset_at": null,
+      "reset_kst": "--",
+      "updated_at": null,
+      "updated_kst": "--",
+      "bottleneck_window": null,
+      "windows": {
+        "session_5h": {
+          "remaining_pct": null,
+          "used_pct": null,
+          "reset_at": null,
+          "reset_kst": "--"
+        },
+        "weekly": {
+          "remaining_pct": null,
+          "used_pct": null,
+          "reset_at": null,
+          "reset_kst": "--"
+        }
+      },
+      "error": null
+    },
+    "claude_code": {
+      "label": "Claude Code",
+      "short_label": "CLD",
+      "status": "unconfigured",
+      "remaining_pct": null,
+      "ring_pct": 0,
+      "display_pct": "--",
+      "reset_at": null,
+      "reset_kst": "--",
+      "updated_at": null,
+      "updated_kst": "--",
+      "bottleneck_window": null,
+      "windows": {
+        "session_5h": {
+          "remaining_pct": null,
+          "used_pct": null,
+          "reset_at": null,
+          "reset_kst": "--"
+        },
+        "weekly": {
+          "remaining_pct": null,
+          "used_pct": null,
+          "reset_at": null,
+          "reset_kst": "--"
+        }
+      },
+      "error": null
+    },
+    "antigravity_gemini": {
+      "label": "Antigravity Gemini",
+      "short_label": "GEM",
+      "status": "unconfigured",
+      "remaining_pct": null,
+      "ring_pct": 0,
+      "display_pct": "--",
+      "reset_at": null,
+      "reset_kst": "--",
+      "updated_at": null,
+      "updated_kst": "--",
+      "bottleneck_window": null,
+      "windows": {
+        "session_5h": {
+          "remaining_pct": null,
+          "used_pct": null,
+          "reset_at": null,
+          "reset_kst": "--"
+        },
+        "weekly": {
+          "remaining_pct": null,
+          "used_pct": null,
+          "reset_at": null,
+          "reset_kst": "--"
+        }
+      },
+      "error": null
+    },
+    "antigravity_claude": {
+      "label": "Antigravity Claude",
+      "short_label": "AGC",
+      "status": "unconfigured",
+      "remaining_pct": null,
+      "ring_pct": 0,
+      "display_pct": "--",
+      "reset_at": null,
+      "reset_kst": "--",
+      "updated_at": null,
+      "updated_kst": "--",
+      "bottleneck_window": null,
+      "windows": {
+        "session_5h": {
+          "remaining_pct": null,
+          "used_pct": null,
+          "reset_at": null,
+          "reset_kst": "--"
+        },
+        "weekly": {
+          "remaining_pct": null,
+          "used_pct": null,
+          "reset_at": null,
+          "reset_kst": "--"
+        }
+      },
+      "error": null
+    },
+    "muse": {
+      "label": "Muse",
+      "short_label": "MUS",
+      "status": "waiting_push",
+      "remaining_pct": null,
+      "ring_pct": 0,
+      "display_pct": "--",
+      "reset_at": null,
+      "reset_kst": "--",
+      "updated_at": null,
+      "updated_kst": "--",
+      "windows": {
+        "weekly": {
+          "remaining_pct": null,
+          "used_pct": null,
+          "reset_at": null,
+          "reset_kst": "--"
+        }
+      },
+      "note": "Muse VM cron이 Secret Gist의 muse.json을 갱신하면 Actions가 5분마다 합쳐 반영합니다.",
+      "error": null
+    }
+  }
+}

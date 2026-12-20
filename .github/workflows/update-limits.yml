@@ -40,6 +40,7 @@ jobs:
           CLAUDE_OAUTH_REFRESH_TOKEN: ${{ secrets.CLAUDE_OAUTH_REFRESH_TOKEN }}
           CLAUDE_OAUTH_CLIENT_ID: ${{ secrets.CLAUDE_OAUTH_CLIENT_ID }}
           CLAUDE_CODE_USER_AGENT: ${{ secrets.CLAUDE_CODE_USER_AGENT }}
+          CLAUDE_TOKEN_USER_AGENT: ${{ secrets.CLAUDE_TOKEN_USER_AGENT }}
           # 3 & 4. Antigravity (agy — Gemini & Claude)
           AGY_ACCESS_TOKEN: ${{ secrets.AGY_ACCESS_TOKEN }}
           AGY_REFRESH_TOKEN: ${{ secrets.AGY_REFRESH_TOKEN }}

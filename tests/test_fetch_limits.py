@@ -18,6 +18,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "scripts"))
 
 import fetch_limits  # noqa: E402
+import update_agy  # noqa: E402
 import update_muse  # noqa: E402
 
 
@@ -214,9 +215,11 @@ class TestFetchLimits(unittest.TestCase):
         self.assertEqual(item["remaining_pct"], 80.0)
         self.assertEqual(rotated["CLAUDE_OAUTH_ACCESS_TOKEN"], "new-claude-access")
         self.assertEqual(rotated["CLAUDE_OAUTH_REFRESH_TOKEN"], "new-claude-refresh")
-        # Ensure required Claude Code headers were sent
+        # Ensure required Claude Code headers were sent (usage vs OAuth token refresh)
         self.assertEqual(call_log[0][2]["anthropic-beta"], fetch_limits.CLAUDE_OAUTH_BETA)
         self.assertTrue(call_log[0][2]["User-Agent"].startswith("claude-code/"))
+        self.assertEqual(call_log[1][1], "https://platform.claude.com/v1/oauth/token")
+        self.assertEqual(call_log[1][2]["User-Agent"], fetch_limits.CLAUDE_TOKEN_DEFAULT_USER_AGENT)
         # Ensure no secret token leaks into item payload
         serialized = json.dumps(item)
         self.assertNotIn("new-claude-access", serialized)
@@ -586,6 +589,223 @@ class TestFetchLimits(unittest.TestCase):
         self.assertEqual(res["antigravity_claude"]["remaining_pct"], 35.0)
         # Ensure project_id never leaks into usage.json output
         self.assertNotIn("proj-demo-123", json.dumps(res))
+
+    def test_codex_401_refresh_sends_user_agent_header(self) -> None:
+        rotated: dict[str, str] = {}
+        call_log: list[tuple[str, str, dict[str, str]]] = []
+
+        def fake_http(method: str, url: str, **kwargs):
+            call_log.append((method, url, kwargs.get("headers") or {}))
+            if url == fetch_limits.CODEX_USAGE_URL and len(call_log) == 1:
+                raise fetch_limits.ApiError("auth_error", "HTTP 401 인증 실패", 401)
+            if url == fetch_limits.CODEX_TOKEN_URL:
+                return {"access_token": "new-codex-access", "refresh_token": "new-codex-refresh"}
+            if url == fetch_limits.CODEX_USAGE_URL:
+                return {
+                    "rate_limit": {
+                        "primary_window": {"used_percent": 10, "reset_at": 1797735600},
+                    }
+                }
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        env = {
+            "CODEX_ACCESS_TOKEN": "expired-codex",
+            "CODEX_REFRESH_TOKEN": "old-codex-refresh",
+        }
+        with mock.patch.object(fetch_limits, "http_json_request", side_effect=fake_http):
+            item = fetch_limits.fetch_codex(env, FIXED_NOW, rotated)
+
+        self.assertIsNotNone(item)
+        assert item is not None
+        self.assertEqual(item["remaining_pct"], 90.0)
+        self.assertEqual(call_log[1][1], fetch_limits.CODEX_TOKEN_URL)
+        self.assertEqual(call_log[1][2]["User-Agent"], fetch_limits.CODEX_DEFAULT_USER_AGENT)
+        self.assertEqual(rotated["CODEX_REFRESH_TOKEN"], "new-codex-refresh")
+
+    def test_parse_agy_cli_usage_json_snake_case_payload(self) -> None:
+        cli_payload = {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.9365,
+                                    "reset_time": "2026-12-26T15:30:27Z",
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.974,
+                                    "reset_time": "2026-12-20T06:41:22Z",
+                                },
+                            ],
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.4768,
+                                    "reset_time": "2026-12-26T09:43:54Z",
+                                },
+                                {
+                                    "id": "3p-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 1,
+                                },
+                            ],
+                        },
+                    ]
+                },
+            },
+        }
+        doc = update_agy.build_agy_document(cli_payload, FIXED_NOW)
+        gem = doc["antigravity_gemini"]
+        cld = doc["antigravity_claude"]
+
+        self.assertEqual(gem["bottleneck_window"], "weekly")
+        self.assertEqual(gem["remaining_pct"], 93.7)
+        self.assertEqual(gem["ring_pct"], 94)
+        self.assertEqual(gem["display_pct"], "94%")
+        self.assertEqual(gem["reset_kst"], "12/27 00:30")
+        self.assertEqual(gem["windows"]["session_5h"]["remaining_pct"], 97.4)
+
+        self.assertEqual(cld["bottleneck_window"], "weekly")
+        self.assertEqual(cld["remaining_pct"], 47.7)
+        self.assertEqual(cld["ring_pct"], 48)
+        self.assertEqual(cld["display_pct"], "48%")
+        self.assertEqual(cld["reset_kst"], "12/26 18:43")
+        self.assertEqual(cld["windows"]["session_5h"]["remaining_pct"], 100.0)
+        self.assertEqual(cld["windows"]["session_5h"]["reset_kst"], "--")
+
+    def test_update_agy_gist_patches_only_agy_json_and_reads_env_file(self) -> None:
+        calls: list[tuple[str, str, dict | None]] = []
+        cli_payload = {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.88, "reset_time": "2026-12-20T05:00:00Z"}
+                            ],
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.42, "reset_time": "2026-12-27T00:00:00Z"}
+                            ],
+                        },
+                    ]
+                },
+            },
+        }
+
+        def fake_http(method: str, url: str, **kwargs):
+            calls.append((method, url, kwargs.get("json_body")))
+            return {"id": FAKE_GIST_ID}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "gist.conf"
+            env_file.write_text(
+                f"# comment\nGIST_ID={FAKE_GIST_ID}\nGIST_TOKEN=\"{FAKE_GIST_TOKEN}\"\n",
+                encoding="utf-8",
+            )
+            in_json = Path(tmp) / "agy_raw.json"
+            in_json.write_text(json.dumps(cli_payload), encoding="utf-8")
+            log_file = Path(tmp) / "agy.log"
+
+            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+                fetch_limits, "http_json_request", side_effect=fake_http
+            ), contextlib.redirect_stdout(io.StringIO()):
+                rc = update_agy.main(
+                    [
+                        "--gist",
+                        "--env-file",
+                        str(env_file),
+                        "--input-json",
+                        str(in_json),
+                        "--log-file",
+                        str(log_file),
+                    ]
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls), 1)
+            method, url, body = calls[0]
+            self.assertEqual(method, "PATCH")
+            self.assertEqual(url, f"https://api.github.com/gists/{FAKE_GIST_ID}")
+            assert body is not None
+            self.assertEqual(set(body["files"].keys()), {"agy.json"})
+            written = json.loads(body["files"]["agy.json"]["content"])
+            self.assertEqual(written["antigravity_gemini"]["display_pct"], "88%")
+            self.assertEqual(written["antigravity_claude"]["display_pct"], "42%")
+            # Log must never contain secret token
+            log_text = log_file.read_text(encoding="utf-8")
+            self.assertIn("OK: GEM=88%", log_text)
+            self.assertNotIn(FAKE_GIST_TOKEN, log_text)
+
+    def test_gist_mode_merges_agy_json_even_if_oauth_token_fails(self) -> None:
+        patched: list[dict] = []
+        agy_file = {
+            "schema_version": 1,
+            "antigravity_gemini": {
+                "status": "ok",
+                "remaining_pct": 93.7,
+                "reset_at": "2026-12-26T15:30:27Z",
+            },
+            "antigravity_claude": {
+                "status": "ok",
+                "remaining_pct": 47.7,
+                "reset_at": "2026-12-26T09:43:54Z",
+            },
+        }
+
+        def fake_http(method: str, url: str, **kwargs):
+            if method == "GET" and url == f"https://api.github.com/gists/{FAKE_GIST_ID}":
+                return {
+                    "files": {
+                        "agy.json": {"content": json.dumps(agy_file)},
+                    }
+                }
+            if method == "PATCH" and url == f"https://api.github.com/gists/{FAKE_GIST_ID}":
+                patched.append(kwargs["json_body"])
+                return {"id": FAKE_GIST_ID}
+            if "cloudcode-pa.googleapis.com" in url:
+                raise fetch_limits.ApiError("auth_error", "HTTP 401 인증 실패", 401)
+            raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+
+        env = {
+            "GIST_ID": FAKE_GIST_ID,
+            "GIST_TOKEN": FAKE_GIST_TOKEN,
+            "AGY_ACCESS_TOKEN": "stale-401-token",
+        }
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+            fetch_limits, "http_json_request", side_effect=fake_http
+        ), contextlib.redirect_stdout(io.StringIO()):
+            rc = fetch_limits.main(["--gist"])
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(patched), 1)
+        self.assertEqual(set(patched[0]["files"].keys()), {"usage.json"})
+        written = json.loads(patched[0]["files"]["usage.json"]["content"])
+        self.assertEqual(written["items"]["antigravity_gemini"]["status"], "ok")
+        self.assertEqual(written["items"]["antigravity_gemini"]["ring_pct"], 94)
+        self.assertEqual(written["items"]["antigravity_claude"]["status"], "ok")
+        self.assertEqual(written["items"]["antigravity_claude"]["ring_pct"], 48)
 
 
 if __name__ == "__main__":

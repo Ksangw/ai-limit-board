@@ -3,11 +3,12 @@
 
 Architecture (Public repository + Secret Gist only):
   - Code lives in a Public GitHub repo (no usage.json is committed to the repo).
-  - Secret Gist holds two separate files to avoid concurrent write conflicts:
+  - Secret Gist holds separate files to avoid concurrent write conflicts:
       * muse.json  -> Written ONLY by Muse VM cron (via scripts/update_muse.py --gist)
+      * agy.json   -> Written ONLY by local PC Task Scheduler (via scripts/update_agy.py --gist)
       * usage.json -> Written ONLY by GitHub Actions (5-provider merged JSON for KWGT)
-  - On each run, --gist reads muse.json and previous usage.json from the Secret Gist,
-    merges items.muse, and PATCHes ONLY usage.json back to the Gist.
+  - On each run, --gist reads muse.json, agy.json, and previous usage.json from the Secret Gist,
+    merges external pushes, and PATCHes ONLY usage.json back to the Gist.
 
 Managed providers (queried by this script):
   1. codex              -> ChatGPT / Codex CLI (https://chatgpt.com/backend-api/wham/usage)
@@ -44,12 +45,14 @@ DEFAULT_TIMEOUT_SEC = 20
 CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 CODEX_TOKEN_URL = "https://auth.openai.com/oauth/token"
 CODEX_DEFAULT_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+CODEX_DEFAULT_USER_AGENT = "codex-cli/0.1"
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
-CLAUDE_TOKEN_URL = "https://console.anthropic.com/v1/oauth/token"
+CLAUDE_TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 CLAUDE_DEFAULT_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 CLAUDE_OAUTH_BETA = "oauth-2025-04-20"
 CLAUDE_DEFAULT_USER_AGENT = "claude-code/2.1.0"
+CLAUDE_TOKEN_DEFAULT_USER_AGENT = "axios/1.8.4"
 
 AGY_DEFAULT_BASE_URL = "https://cloudcode-pa.googleapis.com"
 AGY_LOAD_CODE_ASSIST_PATH = "/v1internal:loadCodeAssist"
@@ -62,6 +65,7 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GITHUB_API_BASE = "https://api.github.com"
 GIST_USAGE_FILENAME = "usage.json"
 GIST_MUSE_FILENAME = "muse.json"
+GIST_AGY_FILENAME = "agy.json"
 GIST_ID_PATTERN = re.compile(r"[0-9a-fA-F]{20,40}")
 
 MANAGED_KEYS = (
@@ -456,7 +460,10 @@ def refresh_codex_token(
     payload = http_json_request(
         "POST",
         CODEX_TOKEN_URL,
-        headers={"Accept": "application/json"},
+        headers={
+            "Accept": "application/json",
+            "User-Agent": CODEX_DEFAULT_USER_AGENT,
+        },
         json_body={
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
@@ -513,7 +520,7 @@ def fetch_codex(
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json",
-            "User-Agent": "codex-cli/0.1",
+            "User-Agent": CODEX_DEFAULT_USER_AGENT,
         }
         if account_id:
             headers["ChatGPT-Account-Id"] = account_id
@@ -542,11 +549,15 @@ def refresh_claude_token(
     refresh_token: str,
     client_id: str,
     rotated_secrets: dict[str, str],
+    user_agent: str = CLAUDE_TOKEN_DEFAULT_USER_AGENT,
 ) -> str:
     payload = http_json_request(
         "POST",
         CLAUDE_TOKEN_URL,
-        headers={"Accept": "application/json"},
+        headers={
+            "Accept": "application/json",
+            "User-Agent": user_agent,
+        },
         json_body={
             "grant_type": "refresh_token",
             "client_id": client_id,
@@ -600,6 +611,9 @@ def fetch_claude_code(
     refresh_token = env.get("CLAUDE_OAUTH_REFRESH_TOKEN", "").strip()
     client_id = env.get("CLAUDE_OAUTH_CLIENT_ID", "").strip() or CLAUDE_DEFAULT_CLIENT_ID
     user_agent = env.get("CLAUDE_CODE_USER_AGENT", "").strip() or CLAUDE_DEFAULT_USER_AGENT
+    token_user_agent = (
+        env.get("CLAUDE_TOKEN_USER_AGENT", "").strip() or CLAUDE_TOKEN_DEFAULT_USER_AGENT
+    )
 
     if not access_token and not refresh_token:
         return None
@@ -618,13 +632,13 @@ def fetch_claude_code(
         )
 
     if not access_token:
-        access_token = refresh_claude_token(refresh_token, client_id, rotated_secrets)
+        access_token = refresh_claude_token(refresh_token, client_id, rotated_secrets, token_user_agent)
 
     try:
         payload = call_usage(access_token)
     except ApiError as exc:
         if exc.status_code == 401 and refresh_token:
-            access_token = refresh_claude_token(refresh_token, client_id, rotated_secrets)
+            access_token = refresh_claude_token(refresh_token, client_id, rotated_secrets, token_user_agent)
             payload = call_usage(access_token)
         else:
             raise
@@ -650,7 +664,10 @@ def refresh_antigravity_token(
     payload = http_json_request(
         "POST",
         GOOGLE_TOKEN_URL,
-        headers={"Accept": "application/json"},
+        headers={
+            "Accept": "application/json",
+            "User-Agent": AGY_DEFAULT_USER_AGENT,
+        },
         form_body={
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
@@ -669,12 +686,14 @@ def refresh_antigravity_token(
 
 
 def _fraction_to_remaining_pct(quota_obj: dict[str, Any]) -> float | None:
-    """Convert remainingFraction (0.0..1.0) to 0..100, handling protobuf omitted zero."""
+    """Convert remainingFraction / remaining_fraction (0.0..1.0) to 0..100."""
     frac = quota_obj.get("remainingFraction")
+    if frac is None:
+        frac = quota_obj.get("remaining_fraction")
     if isinstance(frac, (int, float)) and not isinstance(frac, bool):
         val = float(frac)
         return clamp_pct(val * 100.0 if val <= 1.0 else val)
-    if quota_obj.get("isExhausted") is True:
+    if quota_obj.get("isExhausted") is True or quota_obj.get("is_exhausted") is True:
         return 0.0
     return None
 
@@ -691,7 +710,7 @@ def _classify_agy_family(text: str) -> str | None:
 def _classify_agy_window(bucket: dict[str, Any]) -> str:
     probe = " ".join(
         str(bucket.get(field) or "")
-        for field in ("window", "bucketId", "displayName")
+        for field in ("window", "bucketId", "id", "displayName", "name")
     ).lower()
     if "5h" in probe or "five" in probe or "hour" in probe or "session" in probe:
         return "session_5h"
@@ -704,8 +723,12 @@ def parse_agy_quota_summary(
     payload: dict[str, Any],
     now: datetime,
 ) -> dict[str, dict[str, Any]]:
-    """Parse v1internal:retrieveUserQuotaSummary grouped response."""
+    """Parse Cloud Code retrieveUserQuotaSummary or `agy usage --json` grouped response."""
     groups = payload.get("groups")
+    if not isinstance(groups, list):
+        cmd = payload.get("command")
+        if isinstance(cmd, dict) and isinstance(cmd.get("data"), dict):
+            groups = cmd["data"].get("groups")
     if not isinstance(groups, list) or not groups:
         return {}
 
@@ -716,7 +739,8 @@ def parse_agy_quota_summary(
     for group in groups:
         if not isinstance(group, dict):
             continue
-        group_hint = f"{group.get('displayName', '')} {group.get('description', '')}"
+        group_name = group.get("displayName") or group.get("name") or ""
+        group_hint = f"{group_name} {group.get('description', '')}"
         family = _classify_agy_family(group_hint)
         buckets = group.get("buckets")
         if not isinstance(buckets, list):
@@ -724,15 +748,19 @@ def parse_agy_quota_summary(
         for bucket in buckets:
             if not isinstance(bucket, dict):
                 continue
-            bucket_family = family or _classify_agy_family(
-                f"{bucket.get('bucketId', '')} {bucket.get('displayName', '')}"
-            )
+            bucket_id = bucket.get("bucketId") or bucket.get("id") or ""
+            bucket_name = bucket.get("displayName") or bucket.get("name") or ""
+            bucket_family = family or _classify_agy_family(f"{bucket_id} {bucket_name}")
             if bucket_family not in grouped_windows:
                 continue
             rem_pct = _fraction_to_remaining_pct(bucket)
+            raw_reset = bucket.get("resetTime") or bucket.get("reset_time")
+            if rem_pct is None and raw_reset is not None:
+                # Protobuf omits zero remaining_fraction when a bucket is exhausted with a reset timestamp
+                rem_pct = 0.0
             if rem_pct is None:
                 continue
-            reset_dt = parse_timestamp(bucket.get("resetTime"), now=now)
+            reset_dt = parse_timestamp(raw_reset, now=now)
             win_key = _classify_agy_window(bucket)
             existing = grouped_windows[bucket_family].get(win_key)
             candidate = build_window(remaining_pct=rem_pct, reset_dt=reset_dt)
@@ -928,6 +956,77 @@ def extract_muse_item(data: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _has_numeric_remaining(item: Any) -> bool:
+    return (
+        isinstance(item, dict)
+        and isinstance(item.get("remaining_pct"), (int, float))
+        and not isinstance(item.get("remaining_pct"), bool)
+    )
+
+
+def normalize_preserved_agy_item(key: str, existing_item: Any) -> dict[str, Any]:
+    """Normalize an Antigravity item pushed via agy.json while filling derived KWGT fields."""
+    if not isinstance(existing_item, dict):
+        return make_unconfigured_item(key)
+
+    item = copy.deepcopy(existing_item)
+    label, short_label = PROVIDER_META[key]
+    item.setdefault("label", label)
+    item.setdefault("short_label", short_label)
+    item.setdefault("error", None)
+    item.setdefault("bottleneck_window", None)
+
+    rem = item.get("remaining_pct")
+    if isinstance(rem, (int, float)) and not isinstance(rem, bool):
+        rem_clamped = clamp_pct(float(rem))
+        item["remaining_pct"] = rem_clamped
+        item["ring_pct"] = to_ring_pct(rem_clamped)
+        item["display_pct"] = to_display_pct(rem_clamped)
+        if item.get("status") in (None, "", "waiting_push", "unconfigured"):
+            item["status"] = "ok"
+    else:
+        item.setdefault("remaining_pct", None)
+        item.setdefault("ring_pct", 0)
+        item.setdefault("display_pct", "--")
+        item.setdefault("status", "unconfigured")
+
+    reset_dt = parse_timestamp(item.get("reset_at"))
+    if reset_dt is not None:
+        item["reset_at"] = to_iso_utc(reset_dt)
+        item["reset_kst"] = format_kst_short(reset_dt)
+    else:
+        item.setdefault("reset_at", None)
+        item.setdefault("reset_kst", "--")
+
+    updated_dt = parse_timestamp(item.get("updated_at"))
+    if updated_dt is not None:
+        item["updated_at"] = to_iso_utc(updated_dt)
+        item["updated_kst"] = format_kst_short(updated_dt)
+    else:
+        item.setdefault("updated_at", None)
+        item.setdefault("updated_kst", "--")
+
+    raw_windows = item.get("windows")
+    windows = raw_windows if isinstance(raw_windows, dict) else {}
+    windows.setdefault("session_5h", empty_window())
+    windows.setdefault("weekly", empty_window())
+    item["windows"] = windows
+    return item
+
+
+def extract_agy_items(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Extract antigravity_gemini / antigravity_claude items from agy.json or usage.json."""
+    if not isinstance(data, dict) or not data:
+        return {}
+    container = data.get("items") if isinstance(data.get("items"), dict) else data
+    result: dict[str, dict[str, Any]] = {}
+    for key in ("antigravity_gemini", "antigravity_claude"):
+        raw_item = container.get(key)
+        if isinstance(raw_item, dict) and (_has_numeric_remaining(raw_item) or raw_item.get("status") == "ok"):
+            result[key] = normalize_preserved_agy_item(key, raw_item)
+    return result
+
+
 def get_gist_config(env: dict[str, str]) -> tuple[str, str] | None:
     """Return validated (gist_id, gist_token) or None if either secret is unset."""
     gist_id = env.get("GIST_ID", "").strip()
@@ -1023,9 +1122,11 @@ def collect_all_managed(
     existing_doc: dict[str, Any],
     now: datetime,
     preserve_stale: bool = True,
+    agy_override: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """Query all 4 managed providers with full error isolation."""
     existing_items = existing_doc.get("items") if isinstance(existing_doc.get("items"), dict) else {}
+    pushed_agy = agy_override if isinstance(agy_override, dict) else {}
     managed: dict[str, dict[str, Any]] = {}
     rotated_secrets: dict[str, str] = {}
 
@@ -1053,16 +1154,23 @@ def collect_all_managed(
             "claude_code", err, existing_items.get("claude_code"), now, preserve_stale
         )
 
-    # 3 & 4. Antigravity (Gemini + Claude)
+    # 3 & 4. Antigravity (Gemini + Claude) — OAuth API or pushed agy.json merge
     try:
         agy_map = fetch_antigravity_both(env, now, rotated_secrets)
         if agy_map is None:
-            managed["antigravity_gemini"] = make_unconfigured_item("antigravity_gemini")
-            managed["antigravity_claude"] = make_unconfigured_item("antigravity_claude")
+            for key in ("antigravity_gemini", "antigravity_claude"):
+                if key in pushed_agy:
+                    managed[key] = normalize_preserved_agy_item(key, pushed_agy[key])
+                elif _has_numeric_remaining(existing_items.get(key)):
+                    managed[key] = normalize_preserved_agy_item(key, existing_items[key])
+                else:
+                    managed[key] = make_unconfigured_item(key)
         else:
             for key in ("antigravity_gemini", "antigravity_claude"):
                 if key in agy_map:
                     managed[key] = agy_map[key]
+                elif key in pushed_agy:
+                    managed[key] = normalize_preserved_agy_item(key, pushed_agy[key])
                 else:
                     missing_err = ApiError("parse_error", f"Antigravity 응답에 {key} 버킷이 포함되지 않았습니다.")
                     managed[key] = build_error_or_stale_item(
@@ -1070,11 +1178,17 @@ def collect_all_managed(
                     )
     except ApiError as exc:
         for key in ("antigravity_gemini", "antigravity_claude"):
-            managed[key] = build_error_or_stale_item(key, exc, existing_items.get(key), now, preserve_stale)
+            if key in pushed_agy:
+                managed[key] = normalize_preserved_agy_item(key, pushed_agy[key])
+            else:
+                managed[key] = build_error_or_stale_item(key, exc, existing_items.get(key), now, preserve_stale)
     except Exception as exc:
         err = ApiError("unexpected_error", f"예상치 못한 오류 ({type(exc).__name__})")
         for key in ("antigravity_gemini", "antigravity_claude"):
-            managed[key] = build_error_or_stale_item(key, err, existing_items.get(key), now, preserve_stale)
+            if key in pushed_agy:
+                managed[key] = normalize_preserved_agy_item(key, pushed_agy[key])
+            else:
+                managed[key] = build_error_or_stale_item(key, err, existing_items.get(key), now, preserve_stale)
 
     return managed, rotated_secrets
 
@@ -1154,6 +1268,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="로컬 모드에서 병합할 muse.json 경로 (선택)",
     )
     parser.add_argument(
+        "--agy-file",
+        type=Path,
+        default=None,
+        help="로컬 모드에서 병합할 agy.json 경로 (선택)",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="파일/Gist에 쓰지 않고 조회/파싱 결과 요약만 출력합니다.",
@@ -1207,12 +1327,14 @@ def main(argv: list[str] | None = None) -> int:
 
         existing_doc = parse_json_object(files.get(GIST_USAGE_FILENAME))
         muse_item = extract_muse_item(parse_json_object(files.get(GIST_MUSE_FILENAME)))
+        agy_items = extract_agy_items(parse_json_object(files.get(GIST_AGY_FILENAME)))
 
         managed_items, rotated_secrets = collect_all_managed(
             env=env,
             existing_doc=existing_doc,
             now=now,
             preserve_stale=not args.no_preserve_stale,
+            agy_override=agy_items,
         )
         _emit_actions_masks(rotated_secrets, env)
         if not args.dry_run:
@@ -1245,11 +1367,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.muse_file is not None and args.muse_file.exists()
         else None
     )
+    agy_override = (
+        extract_agy_items(load_existing_usage(args.agy_file))
+        if args.agy_file is not None and args.agy_file.exists()
+        else None
+    )
     managed_items, rotated_secrets = collect_all_managed(
         env=env,
         existing_doc=existing_doc,
         now=now,
         preserve_stale=not args.no_preserve_stale,
+        agy_override=agy_override,
     )
     _emit_actions_masks(rotated_secrets, env)
 

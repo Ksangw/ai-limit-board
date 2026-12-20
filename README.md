@@ -10,23 +10,24 @@
 |---|---|---|---|
 | 1 | **Codex** (ChatGPT/Codex) | `codex` | GitHub Actions → `chatgpt.com/backend-api/wham/usage` (5시간·주간) |
 | 2 | **Claude Code** (Claude Pro/Max) | `claude_code` | GitHub Actions → `api.anthropic.com/api/oauth/usage` (5시간·주간) |
-| 3 | **Antigravity Gemini** (`agy`) | `antigravity_gemini` | GitHub Actions → `cloudcode-pa.googleapis.com/v1internal:*` (Gemini 풀) |
-| 4 | **Antigravity Claude** (`agy`) | `antigravity_claude` | GitHub Actions → `cloudcode-pa.googleapis.com/v1internal:*` (Claude 풀) |
+| 3 | **Antigravity Gemini** (`agy`) | `antigravity_gemini` | **PC 작업 스케줄러(5분 주기)가 `agy usage --json` → Gist의 `agy.json`만 `PATCH`** → Actions가 합침 *(또는 Cloud Code OAuth)* |
+| 4 | **Antigravity Claude** (`agy`) | `antigravity_claude` | **PC 작업 스케줄러(5분 주기)가 `agy usage --json` → Gist의 `agy.json`만 `PATCH`** → Actions가 합침 *(또는 Cloud Code OAuth)* |
 | 5 | **Muse** (뮤즈) | `muse` | **Muse VM 리눅스 `cron`(5분 주기)이 Secret Gist의 `muse.json`만 직접 `PATCH`** → Actions가 읽어 `usage.json`에 합침 |
 
 ## 전체 동작 구조
 
 ```mermaid
 flowchart LR
-    A["GitHub Actions<br/>(5분 주기 · 공개 저장소)"] -->|GET usage.json + muse.json| G["Secret Gist<br/>(muse.json · usage.json)"]
-    A -->|4종 API 조회| API["Codex / Claude Code /<br/>Antigravity API"]
+    A["GitHub Actions<br/>(5분 주기 · 공개 저장소)"] -->|GET usage.json + muse.json + agy.json| G["Secret Gist<br/>(usage.json · muse.json · agy.json)"]
+    A -->|Codex / Claude API 조회| API["Codex / Claude Code API"]
     A -->|PATCH usage.json만| G
+    P["Windows PC<br/>(작업 스케줄러 5분 주기)"] -->|agy usage --json → PATCH agy.json만| G
     M["Muse VM<br/>(리눅스 cron 5분 주기)"] -->|PATCH muse.json만| G
     G -->|Raw URL 읽기| W["안드로이드 KWGT<br/>원형 링 5개 위젯"]
 ```
 
-- Secret Gist 안에 **`muse.json`(Muse 전용)**과 **`usage.json`(KWGT가 읽는 5종 통합본)** 두 파일을 분리해 둡니다.
-- `PATCH` 요청 본문에 자기 파일 1개만 담기 때문에 두 작성자가 서로를 덮어쓰지 않습니다. (Actions가 읽어 온 직후 PATCH하기 전에 Muse가 `muse.json`을 갱신하면, 그 값은 다음 주기인 5분 이내에 자동으로 `usage.json`에 반영됩니다.)
+- Secret Gist 안에 **`usage.json`(KWGT가 읽는 5종 통합본)**, **`muse.json`(Muse 전용)**, **`agy.json`(Antigravity PC 푸시 전용, 첫 실행 시 자동 생성)** 파일을 분리해 둡니다.
+- 각 작성자가 `PATCH` 요청 본문에 자기 파일 1개만 담기 때문에 서로를 덮어쓰지 않습니다. (Actions가 읽어 온 직후 PATCH하기 전에 `muse.json` 또는 `agy.json`이 갱신되면, 그 값은 다음 주기인 5분 이내에 자동으로 `usage.json`에 반영됩니다.)
 
 ## 프로젝트 파일 구성
 
@@ -34,14 +35,16 @@ flowchart LR
 ai-limit-board/
 ├── .github/workflows/update-limits.yml  # 5분 주기 조회 + Secret Gist PATCH + 일 1회 keepalive
 ├── scripts/
-│   ├── fetch_limits.py                  # 4종 조회 + muse.json 병합 + 공개 로그 수치 숨김 (stdlib 전용)
+│   ├── fetch_limits.py                  # Codex/Claude/AGY 조회 + muse.json·agy.json 병합 + 로그 숨김 (stdlib 전용)
+│   ├── update_agy.py                    # PC 작업 스케줄러에서 `agy usage --json` → Gist의 agy.json만 갱신 (stdlib 전용)
 │   └── update_muse.py                   # Muse VM cron에서 Secret Gist의 muse.json만 갱신 (stdlib 전용)
 ├── templates/
 │   ├── usage.json                       # Secret Gist 초기 생성용 5종 통합 템플릿 (전부 null)
-│   └── muse.json                        # Secret Gist 초기 생성용 Muse 단독 템플릿 (전부 null)
+│   ├── muse.json                        # Secret Gist 초기 생성용 Muse 단독 템플릿 (전부 null)
+│   └── agy.json                         # Secret Gist 참고용 Antigravity 단독 템플릿 (첫 푸시 시 자동 생성)
 ├── tests/
 │   └── test_fetch_limits.py             # 파서·Gist 분리 PATCH·로그 숨김·토큰 갱신 단위 테스트
-├── .gitignore                           # 로컬 usage.json/muse.json·시크릿·임시 파일 커밋 차단
+├── .gitignore                           # 로컬 usage.json/muse.json/agy.json·시크릿·임시 파일 커밋 차단
 └── README.md                            # 설치·설정 가이드 (이 문서)
 ```
 
@@ -121,7 +124,7 @@ GitHub 저장소 상단 메뉴에서 **Settings → Secrets and variables → Ac
 > **공개 저장소 보안 주의**: 포크에서 온 Pull Request는 GitHub 정책상 Secrets에 접근할 수 없습니다. 워크플로에 `pull_request_target` 트리거를 절대 추가하지 마세요.
 
 > **⚠️ 꼭 알아둘 점 (Codex · Claude Code 리프레시 토큰 1회용 로테이션)**
-> OpenAI(`auth.openai.com`)와 Anthropic(`console.anthropic.com`)은 `refresh_token`을 **1회용**으로 회전(로테이션)시킵니다.
+> OpenAI(`auth.openai.com`)와 Anthropic(`platform.claude.com/v1/oauth/token`)은 `refresh_token`을 **1회용**으로 회전(로테이션)시킵니다.
 > - PC에서 쓰는 Codex/Claude Code와 똑같은 `refresh_token`을 GitHub Actions에 넣으면, 한쪽이 갱신하는 순간 다른 쪽이 로그아웃됩니다.
 > - 처음에는 `ACCESS_TOKEN`만 넣어 정상 조회를 확인한 뒤, 장기 운용 시 별도 세션 토큰과 **`GH_SECRET_PAT`**를 함께 등록하세요.
 
@@ -149,15 +152,33 @@ JSON 안에서 `claudeAiOauth` 블록을 찾아 복사합니다:
 - `claudeAiOauth.accessToken` → **`CLAUDE_OAUTH_ACCESS_TOKEN`**
 - `claudeAiOauth.refreshToken` → **`CLAUDE_OAUTH_REFRESH_TOKEN`** (자동 갱신 시)
 
-> `scripts/fetch_limits.py`는 `anthropic-beta: oauth-2025-04-20`와 `User-Agent: claude-code/2.1.0` 헤더를 자동으로 붙여 429 차단을 방지합니다.
+> `scripts/fetch_limits.py`는 usage 조회 시 `anthropic-beta: oauth-2025-04-20`·`User-Agent: claude-code/2.1.0`을, 리프레시(`platform.claude.com/v1/oauth/token`) 시 `User-Agent: axios/1.8.4`를 자동으로 붙여 Cloudflare 403 및 429 차단을 방지합니다.
 
-### 3) Antigravity (`agy`) 토큰 뽑는 법
+### 3) Antigravity (`agy`) 연동 방법 (권장: 공식 `agy usage --json` + PC 5분 작업 스케줄러)
 
-Antigravity의 Gemini 한도와 Claude 한도는 **Google OAuth 세션 1개**로 함께 조회됩니다 (`cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary`, 미지원 시 `fetchAvailableModels` 자동 전환).
+Windows의 Antigravity 데스크톱 앱/`agy` CLI는 인증을 OS 자격 증명 관리자(`gemini:antigravity`)에 암호화해 보관합니다. 따라서 OAuth 시크릿을 별도로 꺼내는 대신 **공식 `agy usage --json` 결과를 PC 작업 스케줄러가 5분마다 Secret Gist의 `agy.json`으로 올리는 방식**을 권장합니다.
 
-- Google `access_token`은 **1시간**마다 만료되므로 실사용에는 `AGY_REFRESH_TOKEN` + `AGY_OAUTH_CLIENT_ID` + `AGY_OAUTH_CLIENT_SECRET` 조합을 권장합니다.
-- Antigravity/VS Code 환경에서는 글로벌 설정 DB(`state.vscdb`의 `antigravityUnifiedStateSync.oauthToken`)나 Antigravity CLI 설정 디렉터리에서 확인할 수 있습니다.
-- Google OAuth Client Secret(`GOCSPX-...` 형식)은 **절대 코드 파일에 적지 말고** 반드시 GitHub Secrets의 **`AGY_OAUTH_CLIENT_SECRET`**으로만 저장하세요.
+1. PC 사용자 설정 파일(`%USERPROFILE%\.config\ai-limit-board\gist.conf`)에 아래 두 줄을 저장합니다 (토큰이 작업 스케줄러 명령줄에 노출되지 않도록 파일로 분리):
+   ```text
+   GIST_ID=<32자리 Gist ID>
+   GIST_TOKEN=<gist 권한 PAT>
+   ```
+2. PowerShell에서 먼저 드라이런·1회 푸시를 테스트합니다 (`agy.json`은 Gist에 없어도 첫 `PATCH` 시 자동 생성됨):
+   ```powershell
+   cd C:\Playground\ai-limit-board
+   python scripts/update_agy.py --dry-run
+   python scripts/update_agy.py --gist --env-file "$env:USERPROFILE\.config\ai-limit-board\gist.conf"
+   ```
+3. Windows 작업 스케줄러에 **5분 주기 무창(`pythonw.exe`) 작업**을 등록합니다:
+   ```powershell
+   $pyw = (Get-Command pythonw.exe).Source
+   $arg = 'C:\Playground\ai-limit-board\scripts\update_agy.py --gist --env-file "' + "$env:USERPROFILE\.config\ai-limit-board\gist.conf" + '" --log-file "' + "$env:LOCALAPPDATA\ai-limit-board\agy.log" + '"'
+   $action = New-ScheduledTaskAction -Execute $pyw -Argument $arg -WorkingDirectory 'C:\Playground\ai-limit-board'
+   $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
+   Register-ScheduledTask -TaskName 'AI-Limit-Board-AGY' -Action $action -Trigger $trigger -Settings $settings -Force
+   ```
+4. 이후 GitHub Actions가 5분마다 `agy.json`을 읽어 `usage.json`의 `antigravity_gemini`·`antigravity_claude`에 자동 합산합니다. *(이 방식을 쓸 때는 GitHub Secrets의 `AGY_ACCESS_TOKEN` 등 AGY OAuth 시크릿을 비워 두셔도 됩니다.)*
 
 ### 4) `GH_SECRET_PAT` 발급 방법 (리프레시 토큰 자동 저장용, 선택)
 
@@ -173,6 +194,7 @@ Antigravity의 Gemini 한도와 Claude 한도는 **Google OAuth 세션 1개**로
   cd C:\Playground\ai-limit-board
   python -m unittest discover -s tests -v
   python scripts/fetch_limits.py --dry-run
+  python scripts/update_agy.py --dry-run
   python scripts/update_muse.py --remaining-pct 74 --reset-at "2026-12-27T00:00:00Z" --dry-run
   ```
 - **GitHub Actions 수동 실행**:
@@ -304,9 +326,10 @@ https://gist.githubusercontent.com/<내아이디>/<GIST_ID>/raw/usage.json?v=$df
 
 ## JSON 표준 스키마 & 상태 코드
 
-Secret Gist 안의 두 파일 구조는 다음과 같습니다.
+Secret Gist 안의 파일 구조는 다음과 같습니다.
 - **`usage.json`**: 최상위 `{ schema_version, updated_at, updated_kst, source, items: { codex, claude_code, antigravity_gemini, antigravity_claude, muse } }`
 - **`muse.json`**: `items.muse`에 들어가는 단일 항목 객체(bare item) 자체
+- **`agy.json`**: `{ schema_version, updated_at, updated_kst, source, antigravity_gemini, antigravity_claude }` (PC `update_agy.py` 첫 푸시 시 자동 생성)
 
 | 필드 | 타입 | 설명 |
 |---|---|---|

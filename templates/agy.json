@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "updated_at": null,
+  "updated_kst": "--",
+  "source": "template",
+  "antigravity_gemini": {
+    "label": "Antigravity Gemini",
+    "short_label": "GEM",
+    "status": "waiting_push",
+    "remaining_pct": null,
+    "ring_pct": 0,
+    "display_pct": "--",
+    "reset_at": null,
+    "reset_kst": "--",
+    "updated_at": null,
+    "updated_kst": "--",
+    "bottleneck_window": null,
+    "windows": {
+      "session_5h": {
+        "remaining_pct": null,
+        "used_pct": null,
+        "reset_at": null,
+        "reset_kst": "--"
+      },
+      "weekly": {
+        "remaining_pct": null,
+        "used_pct": null,
+        "reset_at": null,
+        "reset_kst": "--"
+      }
+    },
+    "error": null
+  },
+  "antigravity_claude": {
+    "label": "Antigravity Claude",
+    "short_label": "AGC",
+    "status": "waiting_push",
+    "remaining_pct": null,
+    "ring_pct": 0,
+    "display_pct": "--",
+    "reset_at": null,
+    "reset_kst": "--",
+    "updated_at": null,
+    "updated_kst": "--",
+    "bottleneck_window": null,
+    "windows": {
+      "session_5h": {
+        "remaining_pct": null,
+        "used_pct": null,
+        "reset_at": null,
+        "reset_kst": "--"
+      },
+      "weekly": {
+        "remaining_pct": null,
+        "used_pct": null,
+        "reset_at": null,
+        "reset_kst": "--"
+      }
+    },
+    "error": null
+  }
+}

@@ -5,6 +5,7 @@ rotated_secrets.json
 *.local.json
 /usage.json
 /muse.json
+/agy.json
 
 # Secrets & environment files (never commit!)
 .env
